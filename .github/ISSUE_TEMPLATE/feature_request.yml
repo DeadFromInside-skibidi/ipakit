@@ -1,0 +1,11 @@
+name: Feature Request
+description: Suggest an iOS inspection or signing improvement
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: details
+    attributes:
+      label: Proposed improvement
+    validations:
+      required: true
