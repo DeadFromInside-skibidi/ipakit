@@ -48,18 +48,24 @@ flowchart LR
 | Module | Responsibility |
 |---|---|
 | `ipakit/provision.py` | Extracts XML plists from DER CMS `.mobileprovision` files and validates expiry dates & App ID patterns |
-| `ipakit/codesig.py` | Parses & builds big-endian `CS_SuperBlob` (`0xFADE0CC0`), `CS_CodeDirectory` (`0xFADE0C02`, SHA-256), `CS_Entitlements` (`0xFADE7171`), and `LC_CODE_SIGNATURE` commands |
-| `ipakit/__main__.py` | CLI entrypoint (`provision`, `adhoc-sign`, `verify-macho`, `inspect-ipa`) |
+| `ipakit/codesig.py` | Parses & builds big-endian `CS_SuperBlob` (`0xFADE0CC0`), `CS_CodeDirectory` (`0xFADE0C02`, SHA-1/SHA-256, thin and fat Mach-O), `CS_Entitlements` (`0xFADE7171`), and `LC_CODE_SIGNATURE` commands |
+| `ipakit/inspector.py` | Shared IPA/profile/Mach-O inspection & verification (nested code items, CRC, path traversal) |
+| `ipakit/__main__.py` | CLI entrypoint (`provision`, `adhoc-sign`, `verify-macho`, `inspect-ipa`, `inspect`, `verify`, `gui`) |
+| `ipakit/gui.py` | Tkinter desktop multitool (IPA, Profile, Mach-O tabs) |
 
 ---
 
 ## ⚙️ Core Logic Explained
 
 1. **CMS `.mobileprovision` Linter (`ipakit.provision`)**: Locates the embedded `<plist>...</plist>` slice inside the binary DER SignedData envelope, parses `ExpirationDate`, `ApplicationIdentifierPrefix`, and `Entitlements["application-identifier"]`, and checks prefix-stripped glob matching (`fnmatchcase`) against your app's `CFBundleIdentifier`.
-2. **Atomic Mach-O `LC_CODE_SIGNATURE` Ordering (`ipakit.codesig`)**: Since `LC_CODE_SIGNATURE` resides inside page `0` of the Mach-O header, hashing code pages *before* writing `LC_CODE_SIGNATURE` would immediately invalidate slot 0! `adhoc_sign_macho64()` calculates exact `CS_SuperBlob` length first, commits `LC_CODE_SIGNATURE` and updated `__LINKEDIT` filesize into the Mach-O header, **and then** hashes every 4096-byte page plus special slots (`Requirements`, `Entitlements`, `Info.plist`) and appends the SuperBlob.
+2. **Atomic Mach-O `LC_CODE_SIGNATURE` Ordering (`ipakit.codesig`)**: Since `LC_CODE_SIGNATURE` resides inside page `0` of the Mach-O header, hashing code pages *before* writing `LC_CODE_SIGNATURE` would immediately invalidate slot 0! `adhoc_sign_macho64()` calculates the exact `CS_SuperBlob` length first, commits `LC_CODE_SIGNATURE` and the updated `__LINKEDIT` filesize into the Mach-O header, **and then** hashes every 4096-byte page plus special slots (`Requirements`, `Entitlements`, `Info.plist`) and appends the SuperBlob. The CodeDirectory uses version `0x20100` with its real 48-byte header (including `scatterOffset`), so `codesign`-style parsers read `identOffset` correctly.
+3. **Read-back verification**: every signer run re-verifies the produced file before it writes it, and `verify` re-hashes code slots **and** special slots, checks `nCodeSlots == ceil(codeLimit/pageSize)`, the SuperBlob bounds and the `cdhash`. Universal (fat) binaries are verified per architecture.
 
 > [!IMPORTANT]
-> **Signing Scope:** `adhoc_sign_macho64()` generates valid ad-hoc signatures (`flags = 0x2`) for local verification & cross-OS inspection; distributing signed builds to App Store or non-jailbroken iOS devices still requires an Apple Developer CMS signature generated with your authorized Apple certificate.
+> **Signing Scope:** `adhoc_sign_macho64()` generates valid ad-hoc signatures (`flags = 0x2`) for local verification & cross-OS inspection; distributing signed builds to App Store or non-jailbroken iOS devices still requires an Apple Developer CMS signature generated with your authorized Apple certificate. IPAKit checks **file hashes**, not the CMS signature or the certificate chain.
+
+> [!TIP]
+> **Header pad:** a Mach-O only has space for `LC_CODE_SIGNATURE` if it was linked with `-Wl,-headerpad,0x1000` (or `-headerpad_max_install_names`). IPAKit refuses to sign when the load commands reach the first segment, and tells you to relink instead of corrupting the binary.
 
 ---
 
@@ -72,19 +78,29 @@ pip install git+https://github.com/DeadFromInside-skibidi/ipakit
 ipakit provision embedded.mobileprovision --bundle-id com.example.app
 
 # 2. Ad-hoc sign & verify a 64-bit little-endian Mach-O executable
-ipakit adhoc-sign MyApp --id com.example.app -o MyApp.signed
+ipakit adhoc-sign MyApp --id com.example.app --entitlements MyApp.entitlements -o MyApp.signed
 ipakit verify-macho MyApp.signed
 
-# 3. Inspect a packaged .ipa (Info.plist + profile + binary signature)
+# 3. Inspect a packaged .ipa (Info.plist + profile + nested signatures)
 ipakit inspect-ipa MyApp.ipa
+
+# 4. One-shot inspection/verification of any target, machine-readable with --json
+ipakit inspect MyApp.ipa --json
+ipakit verify dist/*.ipa dist/*.mobileprovision
+
+# 5. Desktop GUI
+ipakit gui        # or: ipakit-gui
 ```
 
 <details>
 <summary>📋 Sample Output (<code>ipakit verify-macho</code>)</summary>
 
 ```text
-Ad-hoc signed Mach-O -> app.signed
-Mach-O Signature OK: {'identifier': 'com.example.smoke', 'cdhash': '41b4a0cbacc33e9e38f76bc701d7ac8b3c2270ff4d9f9fb72bf49f06dca23dd5', 'adhoc': True, 'code_slots_verified': 2, 'entitlements': None}
+Ad-hoc signed app.signed (8,192 B, cdhash 41b4a0cbacc33e9e38f76bc701d7ac8b3c2270f)
+Mach-O Signature OK: com.example.smoke | SHA256 | cdhash 41b4a0cbacc33e9e38f76bc701d7ac8b3c2270f | ad-hoc True | 2 code slots, 2 special slots verified
+App: Smoke (com.demo.smoke)
+Signature: com.demo.smoke | SHA256 | cdhash 6a316e3cdb68b52f8916c1f4a00342987645b7b8 | ad-hoc True | 2 code slots
+Profile: Smoke App | app ID ABC1234567.com.demo.* | expires 2027-12-12T10:54:18+00:00 (364 days) | devices 1
 ```
 
 </details>
@@ -95,12 +111,23 @@ Mach-O Signature OK: {'identifier': 'com.example.smoke', 'cdhash': '41b4a0cbacc3
 
 | Command | Options | Purpose |
 |---|---|---|
-| `ipakit provision <profile>` | `--bundle-id <id>` | Extract profile XML, check expiration & verify `application-identifier` match |
-| `ipakit adhoc-sign <macho>` | `--id <bundle-id>` *(req)*, `-o <out>` | Attach/replace ad-hoc `LC_CODE_SIGNATURE` SuperBlob on 64-bit LE Mach-O |
-| `ipakit verify-macho <macho>` | — | Verify `CS_SuperBlob` magic, CodeDirectory `cdhash`, and all 4 KiB SHA-256 slots |
-| `ipakit inspect-ipa <ipa>` | — | Inspect `Payload/*.app/Info.plist`, embedded profile, and executable code signature |
+| `ipakit provision <profile>` | `--bundle-id <id>`, `--warn-days`, `--json` | Extract profile XML, check expiration, App ID/team match, devices, certificates & entitlements |
+| `ipakit adhoc-sign <macho>` | `--id <bundle-id>` *(req)*, `--entitlements <plist>`, `--info-plist <plist>`, `-o <out>`, `--json` | Attach/replace an ad-hoc `LC_CODE_SIGNATURE` SuperBlob (writes `<file>.bak` when signing in place) |
+| `ipakit verify-macho <macho>` | `--json` | Verify SuperBlob bounds, code slots, special slots and `cdhash` (thin or fat) |
+| `ipakit inspect-ipa <ipa>` | `--no-crc`, `--fail-on-issues`, `--warn-days`, `--json` | Inspect the app, profile, main binary and every framework/extension/Watch app/App Clip |
+| `ipakit inspect <target>` | `--json` | Auto-detect `.ipa`, `.mobileprovision` or Mach-O |
+| `ipakit verify <targets...>` | `--json` | Verify one or more targets; exits `1` on any failure |
+| `ipakit gui` | — | Launch the Tkinter desktop GUI |
 
 ---
+
+## 🖥️ Desktop GUI
+
+`ipakit gui` (or `ipakit-gui`) opens a three-tab Tkinter window:
+
+- **IPA** — bundle ID, version, profile expiry/devices, signature cdhash, and a per-item list of nested frameworks/extensions with their signature state, plus every issue and warning.
+- **Profile** — name, App ID, team, UUID, expiry, device count, entitlements and lint results.
+- **Mach-O** — verify a signature (thin or fat), show JSON, and ad-hoc sign with an identifier plus an optional entitlements plist.
 
 ## 🤖 GitHub Actions CI Recipe
 
