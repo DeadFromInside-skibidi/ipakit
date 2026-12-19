@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import os
 import plistlib
+import shutil
 import sys
 
 from . import __version__
@@ -46,8 +47,13 @@ def launch_gui() -> None:
     notebook.pack(fill="both", expand=True, padx=10, pady=(10, 4))
 
     def make_log(parent, height=14):
-        box = tk.Text(parent, height=height, wrap="word", state="disabled", font=("Consolas", 9))
-        return box
+        frame = ttk.Frame(parent)
+        box = tk.Text(frame, height=height, wrap="word", state="disabled", font=("Consolas", 9))
+        vsb = ttk.Scrollbar(frame, orient="vertical", command=box.yview)
+        box.configure(yscrollcommand=vsb.set)
+        box.pack(side="left", fill="both", expand=True)
+        vsb.pack(side="right", fill="y")
+        return frame, box
 
     def log(box, text):
         box.configure(state="normal")
@@ -70,18 +76,21 @@ def launch_gui() -> None:
     row.pack(fill="x", pady=(0, 8))
     ttk.Label(row, text="IPA:").pack(side="left", padx=(0, 6))
     ttk.Entry(row, textvariable=ipa_var).pack(side="left", fill="x", expand=True, padx=(0, 6))
-    ipa_log = make_log(tab_ipa)
-    ipa_log.pack(fill="both", expand=True, pady=(0, 8))
+    ipa_log_frame, ipa_log = make_log(tab_ipa)
+    ipa_log_frame.pack(fill="both", expand=True, pady=(0, 8))
 
     def _show_ipa(path=None):
-        target = (path or ipa_var.get()).strip()
+        if path == "":
+            return
+        target = (ipa_var.get() if path is None else path).strip()
         if not target:
             return
         ipa_var.set(target)
         try:
             info = inspect_ipa(target)
         except Exception as exc:  # noqa: BLE001 - GUI boundary
-            messagebox.showerror("IPA Error", str(exc))
+            status_var.set("IPA inspection failed")
+            messagebox.showerror("IPA Error", str(exc), parent=root)
             return
         clear(ipa_log)
         log(ipa_log, f"App: {info.get('app_name')} ({info.get('bundle_id')})")
@@ -110,7 +119,7 @@ def launch_gui() -> None:
         ipa_buttons,
         text="Open IPA...",
         command=lambda: _show_ipa(
-            filedialog.askopenfilename(title="Select IPA", filetypes=[("IPA", "*.ipa"), ("All files", "*.*")])
+            filedialog.askopenfilename(parent=root, title="Select IPA", filetypes=[("IPA", "*.ipa"), ("All files", "*.*")])
         ),
     ).pack(side="left", padx=(0, 6))
     ttk.Button(ipa_buttons, text="Inspect", command=_show_ipa).pack(side="left")
@@ -125,18 +134,21 @@ def launch_gui() -> None:
     prow.pack(fill="x", pady=(0, 8))
     ttk.Label(prow, text="Profile:").pack(side="left", padx=(0, 6))
     ttk.Entry(prow, textvariable=prof_var).pack(side="left", fill="x", expand=True, padx=(0, 6))
-    prof_log = make_log(tab_prof)
-    prof_log.pack(fill="both", expand=True, pady=(0, 8))
+    prof_log_frame, prof_log = make_log(tab_prof)
+    prof_log_frame.pack(fill="both", expand=True, pady=(0, 8))
 
     def _show_profile(path=None):
-        target = (path or prof_var.get()).strip()
+        if path == "":
+            return
+        target = (prof_var.get() if path is None else path).strip()
         if not target:
             return
         prof_var.set(target)
         try:
             info = inspect_profile(target)
         except Exception as exc:  # noqa: BLE001 - GUI boundary
-            messagebox.showerror("Profile Error", str(exc))
+            status_var.set("Profile inspection failed")
+            messagebox.showerror("Profile Error", str(exc), parent=root)
             return
         clear(prof_log)
         log(prof_log, f"Name: {info.get('name')} | UUID: {info.get('uuid')}")
@@ -159,6 +171,7 @@ def launch_gui() -> None:
         text="Open Profile...",
         command=lambda: _show_profile(
             filedialog.askopenfilename(
+                parent=root,
                 title="Select mobileprovision",
                 filetypes=[("mobileprovision", "*.mobileprovision"), ("All files", "*.*")],
             )
@@ -176,8 +189,8 @@ def launch_gui() -> None:
     mrow.pack(fill="x", pady=(0, 8))
     ttk.Label(mrow, text="Binary:").pack(side="left", padx=(0, 6))
     ttk.Entry(mrow, textvariable=macho_var).pack(side="left", fill="x", expand=True, padx=(0, 6))
-    macho_log = make_log(tab_macho, height=10)
-    macho_log.pack(fill="both", expand=True, pady=(0, 8))
+    macho_log_frame, macho_log = make_log(tab_macho, height=10)
+    macho_log_frame.pack(fill="both", expand=True, pady=(0, 8))
 
     ident_var = tk.StringVar(value="com.example.app")
     ent_var = tk.StringVar()
@@ -188,11 +201,13 @@ def launch_gui() -> None:
     ttk.Label(opt, text="Entitlements:").pack(side="left", padx=(0, 6))
     ttk.Entry(opt, textvariable=ent_var, width=28).pack(side="left", padx=(0, 6))
     ttk.Button(opt, text="...", width=3, command=lambda: ent_var.set(
-        filedialog.askopenfilename(title="Entitlements plist", filetypes=[("plist", "*.plist"), ("All files", "*.*")])
+        filedialog.askopenfilename(parent=root, title="Entitlements plist", filetypes=[("plist", "*.plist"), ("All files", "*.*")]) or ent_var.get()
     )).pack(side="left")
 
     def _pick_macho(path=None):
-        target = (path or macho_var.get()).strip()
+        if path == "":
+            return
+        target = (macho_var.get() if path is None else path).strip()
         if target:
             macho_var.set(target)
 
@@ -206,7 +221,8 @@ def launch_gui() -> None:
         except Exception as exc:  # noqa: BLE001 - GUI boundary
             clear(macho_log)
             log(macho_log, f"INVALID: {exc}")
-            messagebox.showerror("Signature Invalid", str(exc))
+            status_var.set("Signature invalid")
+            messagebox.showerror("Signature Invalid", str(exc), parent=root)
             return
         clear(macho_log)
         if info.get("fat"):
@@ -226,9 +242,9 @@ def launch_gui() -> None:
     def _sign():
         target = macho_var.get().strip()
         if not target:
-            messagebox.showwarning("Missing Binary", "Choose a Mach-O binary first.")
+            messagebox.showwarning("Missing Binary", "Choose a Mach-O binary first.", parent=root)
             return
-        out = filedialog.asksaveasfilename(title="Save ad-hoc signed binary", initialfile="signed")
+        out = filedialog.asksaveasfilename(parent=root, title="Save ad-hoc signed binary", initialfile="signed")
         if not out:
             return
         try:
@@ -243,12 +259,17 @@ def launch_gui() -> None:
                     raise ValueError("Entitlements plist must contain a dictionary")
             signed = adhoc_sign_macho64(raw, identifier=ident_var.get().strip(), entitlements=entitlements)
             info = verify_macho64_signature(signed)
+            in_place = os.path.abspath(out) == os.path.abspath(target)
+            if in_place:
+                shutil.copy2(target, target + ".bak")
             with open(out, "wb") as fh:
                 fh.write(signed)
-            log(macho_log, f"Ad-hoc signed -> {out} (cdhash {info.get('cdhash')})")
+            note = f" (backup: {target}.bak)" if in_place else ""
+            log(macho_log, f"Ad-hoc signed -> {out}{note} (cdhash {info.get('cdhash')})")
             status_var.set("Binary signed")
         except Exception as exc:  # noqa: BLE001 - GUI boundary
-            messagebox.showerror("Sign Failed", str(exc))
+            status_var.set("Sign failed")
+            messagebox.showerror("Sign Failed", str(exc), parent=root)
 
     def _dump_json():
         target = macho_var.get().strip()
@@ -258,7 +279,7 @@ def launch_gui() -> None:
             with open(target, "rb") as fh:
                 info = verify_macho64_signature(fh.read())
         except Exception as exc:  # noqa: BLE001
-            messagebox.showerror("Signature Error", str(exc))
+            messagebox.showerror("Signature Error", str(exc), parent=root)
             return
         clear(macho_log)
         log(macho_log, json.dumps(info, indent=2, default=str))
@@ -269,7 +290,7 @@ def launch_gui() -> None:
         macho_buttons,
         text="Open Binary...",
         command=lambda: _pick_macho(
-            filedialog.askopenfilename(title="Select Mach-O", filetypes=[("All files", "*.*")])
+            filedialog.askopenfilename(parent=root, title="Select Mach-O", filetypes=[("All files", "*.*")])
         ),
     ).pack(side="left", padx=(0, 6))
     ttk.Button(macho_buttons, text="Verify Signature", command=_verify).pack(side="left", padx=(0, 6))
